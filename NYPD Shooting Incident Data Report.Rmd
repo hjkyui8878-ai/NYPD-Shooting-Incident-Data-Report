@@ -1,0 +1,153 @@
+---
+title: "NYPD Shooting Incident Data Report"
+author: "Yan Li"
+date: "2025-09-09"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE)
+```
+
+## 1. Load required libraries
+
+```{r}
+library(tidyverse)    # Data processing
+library(lubridate)    # Date handling
+library(ggplot2)      # Data Visualization
+library(modelr)       # Data Modeling
+```
+
+## 2. Data Import & Cleaning
+
+```{r}
+# Read dataset
+urls <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv?accessType=DOWNLOAD"
+
+df <- read_csv(urls, 
+               na = c("", "(null)"))
+
+# processing steps
+clean_data <- df %>%
+  mutate(
+    OCCUR_DATE = mdy(OCCUR_DATE),
+    YEAR = year(OCCUR_DATE)
+  ) %>%
+  select(-c(X_COORD_CD, Y_COORD_CD, Lon_Lat, JURISDICTION_CODE, Latitude, Longitude)) %>%   # Remove unless columns
+  drop_na(STATISTICAL_MURDER_FLAG) # Ensure complete target variable
+
+# show summary of transformed data
+summary(clean_data)
+```
+
+## 3. Exploratory Data Analysis
+
+### 3.1 Annual Trend of Shooting Incidents
+
+```{r}
+yearly_counts <- clean_data %>% 
+  group_by(YEAR) %>% 
+  summarise(INCIDENTS = n())
+
+ggplot(yearly_counts, aes(x=YEAR, y=INCIDENTS)) +
+  geom_line(color="firebrick", size=1.2) +
+  geom_point(color="darkred", size=3) +
+  labs(title="Annual Trend of NYPD Shooting Incidents(2006-2024)",
+       x="Year", y="Incident Count") +
+  theme_minimal()
+```
+
+### 3.2 Borough Distribution
+
+```{r}
+ggplot(clean_data, aes(x=BORO, fill=BORO)) +
+  geom_bar(alpha=0.8) +
+  labs(title="Distribution of Shooting Incidents by Borough", x="Borough", y="Case Count") +
+  scale_fill_brewer(palette="Set2") +
+  theme(legend.position = "none")
+```
+
+## 4. Predictive Modeling
+
+```{r}
+# Data Preprocessing
+processed_data <- clean_data %>%
+  # Identifying Black victims
+  mutate(BLACK_VICTIM = str_detect(toupper(VIC_RACE), "BLACK")) %>%
+  # Grouped Statistics by Event
+  group_by(INCIDENT_KEY, OCCUR_DATE, YEAR) %>%
+  summarise(
+    TOTAL_VICTIMS = n(),  # Total number of victims
+    BLACK_VICTIMS = sum(BLACK_VICTIM),  # Number of Black victims
+    .groups = "drop"
+  )
+
+# Summarized by year
+annual_data <- processed_data %>%
+  group_by(YEAR) %>%
+  summarise(
+    TOTAL_VICTIMS = sum(TOTAL_VICTIMS),
+    BLACK_VICTIMS = sum(BLACK_VICTIMS)
+  )
+
+# Review the preprocessed data.
+head(annual_data)
+
+# Building a Linear Regression Model
+model <- lm(TOTAL_VICTIMS ~ BLACK_VICTIMS, data = annual_data)
+
+# Model Summary
+summary(model)
+
+# Generate predicted values
+predicted_data <- annual_data %>%
+  add_predictions(model) %>%
+  rename(PREDICTED_TOTAL = pred)
+
+# View the prediction results
+head(predicted_data)
+
+# Regression Model Visualization
+ggplot(predicted_data, aes(x = BLACK_VICTIMS, y = TOTAL_VICTIMS)) +
+  geom_point(aes(color = as.factor(YEAR)), size = 4) +  # Actual data points
+  geom_smooth(method = "lm", se = FALSE, color = "darkred") +  # Tropics
+  geom_point(aes(y = PREDICTED_TOTAL), shape = 18, size = 3, color = "blue") +  # predicted values
+  labs(title = "The relationship between the number of black victims and the total number of victims",
+       subtitle = "Visualization of Linear Regression Model (blue dots = predicted values)",
+       x = "BLACK VICTIMS",
+       y = "TOTAL VICTIMS",
+       color = "YEAR") +
+  theme_minimal(base_size = 8)
+```
+
+## 5. Bias Analysis & Limitations
+
+### 5. Bias Analysis & Limitations
+
+```{r}
+bias_report <- tibble(
+  "Issue" = c(
+    "Unit-of-analysis mismatch",
+    "Population normalization gap",
+    "Temporal structure limitations",
+    
+    "Race classification methodology"
+  ),
+  "Impact" = c(
+    "Incident counts (Section 3.1-3.2) are actually victim counts. Multi-victim incidents inflate totals and misrepresent spatial or temporal trends.",
+    "Borough comparisons use raw counts, not per-capita rates; because biases toward boroughs with larger populations.",
+    "Only 19 annual observations (2006-2024) with pandemic anomaly (2020-2021). No testing for autocorrelation and heteroskedasticity.",
+    "'BLACK' category combines BLACK + BLACK HISPANIC via str_detect(), but Hispanic ethnicity not separately accounted."
+  )
+)
+
+print(bias_report)
+```
+
+## 6. Conclusions
+
+1.  From 2006–2019, overall levels fluctuate modestly; 2020–2021 show a marked increase, followed by some decline but still above parts of earlier years, possibly related to pandemic social changes.
+2.  The Bronx and Brooklyn account for the highest number of victims. This indicates volume concentration, not necessarily higher risk; because rate-based comparisons are required for risk interpretation.
+3.  The number of black victims shows a significant positive correlation with the total number of victims, indicating that the number of black victims was an effective indicator for predicting the total number of victims.
